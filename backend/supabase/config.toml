@@ -1,0 +1,36 @@
+# Supabase Project Configuration — Atul Molders and Rubber Casting
+# Local CLI commands require Docker Desktop + Supabase CLI.
+project_id = "kdmfpudllokavhqvbkcc"
+
+[api]
+enabled = true
+port = 54321
+schemas = ["public", "storage"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[db]
+port = 54322
+major_version = 15
+
+[studio]
+enabled = true
+port = 54323
+
+[auth]
+enabled = true
+site_url = "https://atulmolders.example"
+enable_signup = true
+enable_anonymous_sign_ins = true
+
+[auth.mfa]
+max_enrolled_factors = 5
+
+[auth.mfa.totp]
+enroll_enabled = true
+verify_enabled = true
+
+[auth.sms]
+enable_signup = true
+enable_confirmations = true
+# SMS provider credentials must be supplied via environment variables; never committed.

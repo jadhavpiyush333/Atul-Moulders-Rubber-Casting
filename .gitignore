@@ -1,0 +1,50 @@
+# Environment secrets (NEVER commit real credentials)
+.env
+.env.*
+.env.local
+.env.*.local
+!.env.example
+!.env.dev.example
+!.env.staging.example
+!.env.production.example
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+*.db
+*.sqlite
+*.sqlite3
+local_storage/
+
+# Node / Supabase / Flutter / Mobile
+node_modules/
+.supabase/
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+*.p8
+*.crt
+*.cer
+*.der
+*.mobileprovision
+google-services.json
+GoogleService-Info.plist
+*firebase-adminsdk*.json
+firebase-admin*.json
+service-account*.json
+*-service-account*.json
+credentials*.json
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+docs.zip
