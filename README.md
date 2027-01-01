@@ -85,22 +85,6 @@ The following have not been verified:
 - RLS identity mapping between the application's authentication model and Supabase.
 - Supabase Storage configuration and access policies.
 The Supabase CLI and working local cloud credentials were unavailable in the latest reported state. Do not claim a live Supabase connection or successful hosted migration until these are actually tested.
-4.4 Firebase preparation
-The Firebase project exists and two Android app registrations have been supplied.
-
-Firebase project ID
-
-atul-molders-rubber-casting
-
-Registered customer Android Firebase App ID
-
-1:318420898952:android:92a883ef903052bc7ffb3d
-
-Registered shop Android Firebase App ID
-
-1:318420898952:android:56fbe345aa39696e7ffb3d
-
-These are Firebase App IDs. They are not Android application package IDs. Verify the actual Flutter/Android applicationId values against the Firebase registrations before building.
 
 Current status:
 - No Flutter/native project or Firebase configuration files were present in the latest reported repository baseline.
@@ -113,9 +97,9 @@ The two Android apps must use their own matching google-services.json files in t
 5. External service configuration
 5.1 Supabase
 Project name: Atul Moulders and Rubber Casting
-Project URL: https://kdmfpudllokavhqvbkcc.supabase.co
-Project reference: kdmfpudllokavhqvbkcc
-Organization: jadhavpiyush333's Org
+Project URL:
+Project reference: 
+Organization: 
 Plan recorded: Free
 
 Expected backend environment-variable names:
