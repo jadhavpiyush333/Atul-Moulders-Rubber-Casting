@@ -44,5 +44,10 @@ def save_private_customer_file(customer_id: str, data: bytes) -> tuple[str, str,
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid storage path.")
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(data)
+    else:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Supabase Storage is selected but has not been implemented.",
+        )
 
     return safe_rel_path, mime_type, len(data), sha256_hex

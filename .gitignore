@@ -4,9 +4,6 @@
 .env.local
 .env.*.local
 !.env.example
-!.env.dev.example
-!.env.staging.example
-!.env.production.example
 
 # Python
 __pycache__/
@@ -30,6 +27,8 @@ node_modules/
 *.pem
 *.key
 *.p8
+*.ppk
+*.asc
 *.crt
 *.cer
 *.der
@@ -38,8 +37,9 @@ google-services.json
 GoogleService-Info.plist
 *firebase-adminsdk*.json
 firebase-admin*.json
-service-account*.json
-*-service-account*.json
+*service_account*.json
+*service-account*.json
+serviceAccount*.json
 credentials*.json
 
 # OS / IDE

@@ -3,6 +3,15 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
+from app.core.input_validation import (
+    normalize_text,
+    reject_unsafe_unicode,
+    validate_address,
+    validate_name,
+    validate_pin_code,
+    validate_shop_name,
+)
+
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -85,7 +94,44 @@ class CustomerOnboardingRequest(StrictModel):
     @field_validator("country")
     @classmethod
     def normalize_country(cls, v: str) -> str:
-        return v.strip() or "India"
+        return normalize_text(reject_unsafe_unicode(v)) or "India"
+
+    @field_validator("full_name")
+    @classmethod
+    def validate_full_name(cls, v: str) -> str:
+        return validate_name(v, field_label="Full name")
+
+    @field_validator("shop_name")
+    @classmethod
+    def validate_customer_shop_name(cls, v: str) -> str:
+        return validate_shop_name(v)
+
+    @field_validator("shop_address_line1")
+    @classmethod
+    def validate_shop_address_line1(cls, v: str) -> str:
+        return validate_address(v)
+
+    @field_validator("shop_address_line2", "landmark")
+    @classmethod
+    def validate_optional_address_text(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        normalized = reject_unsafe_unicode(v)
+        if not normalized:
+            return None
+        if len(normalized) > 250:
+            raise ValueError("Address text is too long")
+        return normalized
+
+    @field_validator("city", "state")
+    @classmethod
+    def validate_location_name(cls, v: str) -> str:
+        return validate_name(v, field_label="City or state", min_length=2, max_length=120)
+
+    @field_validator("pin_code")
+    @classmethod
+    def validate_customer_pin(cls, v: str) -> str:
+        return validate_pin_code(v)
 
 
 class CustomerProfileUpdateRequest(StrictModel):
@@ -99,6 +145,43 @@ class CustomerProfileUpdateRequest(StrictModel):
     state: str | None = Field(default=None, min_length=2, max_length=120)
     pin_code: str | None = Field(default=None, pattern=r"^[1-9][0-9]{5}$")
     email: EmailStr | None = None
+
+    @field_validator("full_name")
+    @classmethod
+    def validate_profile_full_name(cls, v: str | None) -> str | None:
+        return None if v is None else validate_name(v, field_label="Full name")
+
+    @field_validator("shop_name")
+    @classmethod
+    def validate_profile_shop_name(cls, v: str | None) -> str | None:
+        return None if v is None else validate_shop_name(v)
+
+    @field_validator("shop_address_line1")
+    @classmethod
+    def validate_profile_address(cls, v: str | None) -> str | None:
+        return None if v is None else validate_address(v)
+
+    @field_validator("shop_address_line2")
+    @classmethod
+    def validate_profile_optional_address(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        normalized = reject_unsafe_unicode(v)
+        if len(normalized) > 250:
+            raise ValueError("Address text is too long")
+        return normalized or None
+
+    @field_validator("city", "state")
+    @classmethod
+    def validate_profile_location(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        return validate_name(v, field_label="City or state", min_length=2, max_length=120)
+
+    @field_validator("pin_code")
+    @classmethod
+    def validate_profile_pin(cls, v: str | None) -> str | None:
+        return None if v is None else validate_pin_code(v)
 
 
 class ConsentUpdateRequest(StrictModel):
@@ -117,6 +200,11 @@ class ConsentUpdateRequest(StrictModel):
 class PrivacyRequestCreate(StrictModel):
     request_type: Literal["DATA_EXPORT", "CORRECTION", "CONSENT_WITHDRAWAL", "ACCOUNT_DELETION"]
     details: str | None = Field(default=None, max_length=1000)
+
+
+class CustomerStatusUpdate(StrictModel):
+    status: Literal["APPROVED", "REJECTED", "SUSPENDED"]
+    reason: str = Field(min_length=2, max_length=500)
 
 
 # --- Admin Policy & Settings ---

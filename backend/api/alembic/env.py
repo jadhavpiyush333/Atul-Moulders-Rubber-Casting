@@ -6,7 +6,7 @@ from sqlalchemy import pool
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
-from app.core.config import get_settings
+from app.core.config import get_settings, normalize_async_database_url
 from app.core.database import Base
 from app.models import phase1  # noqa: F401 — register metadata
 
@@ -18,7 +18,8 @@ target_metadata = Base.metadata
 
 
 def get_url() -> str:
-    return config.get_main_option("sqlalchemy.url") or get_settings().DATABASE_URL
+    configured_url = config.get_main_option("sqlalchemy.url") or get_settings().DATABASE_URL.get_secret_value()
+    return normalize_async_database_url(configured_url)
 
 
 def run_migrations_offline() -> None:

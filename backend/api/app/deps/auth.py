@@ -38,9 +38,16 @@ async def require_owner(
     token = _extract_bearer(authorization)
 
     try:
-        claims = decode_access_token(token)
+        claims = decode_access_token(
+            token,
+            expected_audience=settings.JWT_OWNER_AUDIENCE,
+            expected_token_type="owner_access",
+            expected_role="OWNER",
+        )
     except jwt.PyJWTError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token.") from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="JWT authentication is unavailable.") from exc
 
     role = claims.get("role")
     aal = claims.get("aal")
@@ -115,9 +122,16 @@ async def require_customer(
     token = _extract_bearer(authorization)
 
     try:
-        claims = decode_access_token(token)
+        claims = decode_access_token(
+            token,
+            expected_audience=settings.JWT_CUSTOMER_AUDIENCE,
+            expected_token_type="customer_access",
+            expected_role="CUSTOMER",
+        )
     except jwt.PyJWTError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token.") from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="JWT authentication is unavailable.") from exc
 
     if settings.ENFORCE_APP_CLIENT_HEADER and x_app_client != settings.CUSTOMER_APP_ID:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Customer app client identity required.")
@@ -127,8 +141,56 @@ async def require_customer(
 
     customer_id = claims.get("sub")
     customer = (await db.execute(select(Customer).where(Customer.id == customer_id))).scalar_one_or_none()
-    if customer is None or customer.status in ("SUSPENDED", "ANONYMIZED_DELETED"):
+    authorization_version = claims.get("authorization_version")
+    if (
+        customer is None
+        or customer.status != "APPROVED"
+        or not isinstance(authorization_version, int)
+        or authorization_version != customer.authorization_version
+    ):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Customer account unavailable.")
+
+    return AuthPrincipal(
+        user_id=customer.id,
+        role="CUSTOMER",
+        aal=claims.get("aal", "aal1"),
+        app_client=x_app_client,
+    )
+
+
+async def require_customer_registration(
+    authorization: str | None = Header(default=None),
+    x_app_client: str | None = Header(default=None, alias="X-App-Client"),
+    db: AsyncSession = Depends(get_db),
+) -> AuthPrincipal:
+    settings = get_settings()
+    token = _extract_bearer(authorization)
+
+    try:
+        claims = decode_access_token(
+            token,
+            expected_audience=settings.JWT_CUSTOMER_AUDIENCE,
+            expected_token_type="customer_registration",
+            expected_role="CUSTOMER",
+        )
+    except jwt.PyJWTError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token.") from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="JWT authentication is unavailable.") from exc
+
+    if settings.ENFORCE_APP_CLIENT_HEADER and x_app_client != settings.CUSTOMER_APP_ID:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Customer app client identity required.")
+
+    customer_id = claims.get("sub")
+    customer = (await db.execute(select(Customer).where(Customer.id == customer_id))).scalar_one_or_none()
+    authorization_version = claims.get("authorization_version")
+    if (
+        customer is None
+        or customer.status not in ("PENDING", "APPROVED")
+        or not isinstance(authorization_version, int)
+        or authorization_version != customer.authorization_version
+    ):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Customer registration is not pending.")
 
     return AuthPrincipal(
         user_id=customer.id,
@@ -143,7 +205,7 @@ async def require_active_consented_customer(
     db: AsyncSession = Depends(get_db),
 ) -> AuthPrincipal:
     customer = (await db.execute(select(Customer).where(Customer.id == principal.user_id))).scalar_one_or_none()
-    if customer is None or customer.status != "ACTIVE":
+    if customer is None or customer.status != "APPROVED":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Onboarding and required data-processing consent must be completed first.",

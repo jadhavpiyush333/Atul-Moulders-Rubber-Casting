@@ -28,9 +28,21 @@ AS $$
         SELECT 1
         FROM public.customers c
         WHERE c.id = auth.uid()
-          AND c.status = 'ACTIVE'
+          AND c.status = 'APPROVED'
     );
 $$;
+
+-- Keep the hosted schema aligned with the backend's private object metadata.
+CREATE TABLE IF NOT EXISTS public.storage_objects (
+    id                UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    bucket            TEXT NOT NULL CHECK (bucket IN ('customer-references', 'brand-assets', 'policy-documents')),
+    object_path       TEXT NOT NULL UNIQUE,
+    owner_customer_id UUID REFERENCES public.customers(id) ON DELETE RESTRICT,
+    mime_type         TEXT NOT NULL,
+    size_bytes        INTEGER NOT NULL CHECK (size_bytes > 0),
+    sha256_hex        CHAR(64) NOT NULL,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
 
 -- Enable & force RLS on every Phase 1 table
 ALTER TABLE public.owners ENABLE ROW LEVEL SECURITY;

@@ -18,7 +18,7 @@ from app.core.security import (
     utc_now,
     verify_hmac_otp,
 )
-from app.deps.auth import AuthPrincipal, require_customer
+from app.deps.auth import AuthPrincipal, require_customer, require_customer_registration
 from app.models.phase1 import (
     AuditLog,
     ConsentRecord,
@@ -62,6 +62,52 @@ async def send_customer_otp(
             detail="Use the MSG91 mobile widget to send and verify the OTP.",
         )
     now = utc_now()
+    client_ip = request.client.host if request.client else None
+    mobile_fingerprint = hmac_otp(
+        payload.mobile_e164,
+        "REGISTRATION_RATE_LIMIT",
+        "LOGIN_REGISTER",
+    )
+    one_hour_ago = now - timedelta(hours=1)
+    mobile_attempts = (
+        await db.execute(
+            select(func.count(AuditLog.id)).where(
+                AuditLog.action == "CUSTOMER_OTP_SEND_ATTEMPT",
+                AuditLog.resource_id == mobile_fingerprint,
+                AuditLog.created_at >= one_hour_ago,
+            )
+        )
+    ).scalar_one()
+    ip_attempts = 0
+    if client_ip is not None:
+        ip_attempts = (
+            await db.execute(
+                select(func.count(AuditLog.id)).where(
+                    AuditLog.action == "CUSTOMER_OTP_SEND_ATTEMPT",
+                    AuditLog.ip_address == client_ip,
+                    AuditLog.created_at >= one_hour_ago,
+                )
+            )
+        ).scalar_one()
+    if (
+        mobile_attempts >= settings.OTP_RATE_LIMIT_PER_HOUR
+        or ip_attempts >= settings.OTP_IP_RATE_LIMIT_PER_HOUR
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="OTP request limit reached. Please try again later.",
+        )
+    await record_audit_log(
+        db,
+        actor_id=None,
+        actor_role="GUEST",
+        app_client=x_app_client,
+        action="CUSTOMER_OTP_SEND_ATTEMPT",
+        resource_type="customer_otp",
+        resource_id=mobile_fingerprint,
+        ip_address=client_ip,
+    )
+    await db.commit()
 
     latest = (
         await db.execute(
@@ -232,6 +278,55 @@ async def verify_customer_otp(
         if payload.otp is None:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="OTP is required.")
 
+        now = utc_now()
+        client_ip = request.client.host if request.client else None
+        mobile_fingerprint = hmac_otp(
+            payload.mobile_e164,
+            "OTP_VERIFY_RATE_LIMIT",
+            "LOGIN_REGISTER",
+        )
+        one_hour_ago = now - timedelta(hours=1)
+        mobile_attempts = (
+            await db.execute(
+                select(func.count(AuditLog.id)).where(
+                    AuditLog.action == "CUSTOMER_OTP_VERIFY_ATTEMPT",
+                    AuditLog.resource_id == mobile_fingerprint,
+                    AuditLog.created_at >= one_hour_ago,
+                )
+            )
+        ).scalar_one()
+        ip_attempts = 0
+        if client_ip is not None:
+            ip_attempts = (
+                await db.execute(
+                    select(func.count(AuditLog.id)).where(
+                        AuditLog.action == "CUSTOMER_OTP_VERIFY_ATTEMPT",
+                        AuditLog.ip_address == client_ip,
+                        AuditLog.created_at >= one_hour_ago,
+                    )
+                )
+            ).scalar_one()
+        settings = get_settings()
+        if (
+            mobile_attempts >= settings.OTP_RATE_LIMIT_PER_HOUR
+            or ip_attempts >= settings.OTP_IP_RATE_LIMIT_PER_HOUR
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="OTP verification limit reached. Please try again later.",
+            )
+        await record_audit_log(
+            db,
+            actor_id=None,
+            actor_role="GUEST",
+            app_client=x_app_client,
+            action="CUSTOMER_OTP_VERIFY_ATTEMPT",
+            resource_type="customer_otp",
+            resource_id=mobile_fingerprint,
+            ip_address=client_ip,
+        )
+        await db.commit()
+
         challenge = (
             await db.execute(
                 select(OtpChallenge)
@@ -270,12 +365,12 @@ async def verify_customer_otp(
             id=str(uuid.uuid4()),
             customer_code=f"AMC-{secrets.token_hex(4).upper()}",
             mobile_e164=payload.mobile_e164,
-            status="PENDING_ONBOARDING",
+            status="PENDING",
             preferred_language="en",
         )
         db.add(customer)
         await db.flush()
-    elif customer.status in ("SUSPENDED", "ANONYMIZED_DELETED"):
+    elif customer.status in ("REJECTED", "SUSPENDED", "ANONYMIZED_DELETED"):
         await db.commit()
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Customer account is disabled.")
 
@@ -291,18 +386,39 @@ async def verify_customer_otp(
     )
     await db.commit()
 
-    token = create_access_token(
-        subject=customer.id,
-        role="CUSTOMER",
-        aal="aal1",
-        extra_claims={"customer_code": customer.customer_code},
-    )
+    if customer.status == "APPROVED":
+        token = create_access_token(
+            subject=customer.id,
+            role="CUSTOMER",
+            token_type="customer_access",
+            audience=get_settings().JWT_CUSTOMER_AUDIENCE,
+            aal="aal1",
+            extra_claims={
+                "customer_code": customer.customer_code,
+                "authorization_version": customer.authorization_version,
+            },
+        )
+        onboarding_required = False
+    else:
+        token = create_access_token(
+            subject=customer.id,
+            role="CUSTOMER",
+            token_type="customer_registration",
+            audience=get_settings().JWT_CUSTOMER_AUDIENCE,
+            aal="aal1",
+            expires_minutes=5,
+            extra_claims={
+                "customer_code": customer.customer_code,
+                "authorization_version": customer.authorization_version,
+            },
+        )
+        onboarding_required = True
     return CustomerAuthResponse(
         access_token=token,
         customer_id=customer.id,
         customer_code=customer.customer_code,
         status=customer.status,
-        onboarding_required=(customer.status != "ACTIVE"),
+        onboarding_required=onboarding_required,
     )
 
 
@@ -310,10 +426,91 @@ async def verify_customer_otp(
 async def complete_customer_onboarding(
     payload: CustomerOnboardingRequest,
     request: Request,
-    principal: AuthPrincipal = Depends(require_customer),
+    principal: AuthPrincipal = Depends(require_customer_registration),
     db: AsyncSession = Depends(get_db),
 ) -> dict:
     customer = (await db.execute(select(Customer).where(Customer.id == principal.user_id))).scalar_one()
+
+    existing_profile = (
+        await db.execute(select(CustomerProfile).where(CustomerProfile.customer_id == customer.id))
+    ).scalar_one_or_none()
+
+    submitted_profile = {
+        "preferred_language": payload.preferred_language,
+        "full_name": payload.full_name,
+        "shop_name": payload.shop_name,
+        "shop_address_line1": payload.shop_address_line1,
+        "shop_address_line2": payload.shop_address_line2,
+        "landmark": payload.landmark,
+        "city": payload.city,
+        "state": payload.state,
+        "pin_code": payload.pin_code,
+        "country": payload.country,
+        "email": str(payload.email) if payload.email else None,
+    }
+
+    if existing_profile is not None:
+        needed_ids = {
+            payload.privacy_policy_version_id,
+            payload.terms_version_id,
+            payload.core_notice_version_id,
+        }
+        if payload.marketing_notice_version_id:
+            needed_ids.add(payload.marketing_notice_version_id)
+        policies = (
+            await db.execute(select(PolicyVersion).where(PolicyVersion.id.in_(needed_ids)))
+        ).scalars().all()
+        if len(policies) != len(needed_ids):
+            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid policy version ID supplied.")
+        existing_profile_values = {
+            "preferred_language": customer.preferred_language,
+            "full_name": existing_profile.full_name,
+            "shop_name": existing_profile.shop_name,
+            "shop_address_line1": existing_profile.shop_address_line1,
+            "shop_address_line2": existing_profile.shop_address_line2,
+            "landmark": existing_profile.landmark,
+            "city": existing_profile.city,
+            "state": existing_profile.state,
+            "pin_code": existing_profile.pin_code,
+            "country": existing_profile.country,
+            "email": existing_profile.email,
+        }
+        if existing_profile_values != submitted_profile:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Registration retry conflicts with the existing registration.",
+            )
+
+        if customer.status != "APPROVED":
+            customer.status = "APPROVED"
+            await record_audit_log(
+                db,
+                actor_id=customer.id,
+                actor_role="CUSTOMER",
+                app_client=principal.app_client,
+                action="CUSTOMER_ONBOARDING_COMPLETED",
+                resource_type="customer",
+                resource_id=customer.id,
+                after_state={"status": "APPROVED"},
+            )
+        await db.commit()
+        token = create_access_token(
+            subject=customer.id,
+            role="CUSTOMER",
+            token_type="customer_access",
+            audience=get_settings().JWT_CUSTOMER_AUDIENCE,
+            aal="aal1",
+            extra_claims={
+                "customer_code": customer.customer_code,
+                "authorization_version": customer.authorization_version,
+            },
+        )
+        return {
+            "access_token": token,
+            "token_type": "bearer",
+            "status": "APPROVED",
+            "customer_id": customer.id,
+        }
 
     # Validate referenced policy versions exist
     needed_ids = {
@@ -377,7 +574,7 @@ async def complete_customer_onboarding(
 
     # Block account activation if Privacy Policy Ack, Terms, or Core Processing Consent is rejected
     if not (payload.privacy_policy_ack and payload.terms_acceptance and payload.core_processing_consent):
-        customer.status = "PENDING_ONBOARDING"
+        customer.status = "PENDING"
         await record_audit_log(
             db,
             actor_id=customer.id,
@@ -394,7 +591,7 @@ async def complete_customer_onboarding(
         )
 
     customer.preferred_language = payload.preferred_language
-    customer.status = "ACTIVE"
+    customer.status = "APPROVED"
 
     profile = (
         await db.execute(select(CustomerProfile).where(CustomerProfile.customer_id == customer.id))
@@ -423,7 +620,23 @@ async def complete_customer_onboarding(
         action="CUSTOMER_ONBOARDING_COMPLETED",
         resource_type="customer",
         resource_id=customer.id,
-        after_state={"status": "ACTIVE", "shop_name": payload.shop_name},
+        after_state={"status": "APPROVED", "shop_name": payload.shop_name},
     )
     await db.commit()
-    return {"status": "ACTIVE", "customer_id": customer.id}
+    token = create_access_token(
+        subject=customer.id,
+        role="CUSTOMER",
+        token_type="customer_access",
+        audience=get_settings().JWT_CUSTOMER_AUDIENCE,
+        aal="aal1",
+        extra_claims={
+            "customer_code": customer.customer_code,
+            "authorization_version": customer.authorization_version,
+        },
+    )
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "status": "APPROVED",
+        "customer_id": customer.id,
+    }

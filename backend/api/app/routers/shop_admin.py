@@ -1,7 +1,7 @@
 import hashlib
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -18,7 +18,7 @@ from app.models.phase1 import (
     PolicyVersion,
     PrivacyRequest,
 )
-from app.schemas.phase1 import AppSettingUpsert, PolicyVersionCreate
+from app.schemas.phase1 import AppSettingUpsert, CustomerStatusUpdate, PolicyVersionCreate
 
 router = APIRouter(prefix="/v1/shop", tags=["shop-admin"])
 
@@ -123,6 +123,88 @@ async def list_customers_admin(
             }
             for c in rows
         ]
+    }
+
+
+@router.get("/customers/pending")
+async def list_pending_customers(
+    principal: AuthPrincipal = Depends(require_owner),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    rows = (
+        await db.execute(select(Customer).where(Customer.status == "PENDING").order_by(Customer.created_at.desc()))
+    ).scalars().all()
+    return {
+        "customers": [
+            {
+                "id": customer.id,
+                "customer_code": customer.customer_code,
+                "mobile_e164": customer.mobile_e164,
+                "status": customer.status,
+                "created_at": customer.created_at.isoformat(),
+            }
+            for customer in rows
+        ]
+    }
+
+
+@router.patch("/customers/{customer_id}/status")
+async def change_customer_status(
+    customer_id: str,
+    payload: CustomerStatusUpdate,
+    request: Request,
+    principal: AuthPrincipal = Depends(require_owner),
+    db: AsyncSession = Depends(get_db),
+) -> dict:
+    customer = (
+        await db.execute(select(Customer).where(Customer.id == customer_id).with_for_update())
+    ).scalar_one_or_none()
+    if customer is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Customer not found.")
+
+    allowed = {
+        ("PENDING", "APPROVED"),
+        ("PENDING", "REJECTED"),
+        ("APPROVED", "SUSPENDED"),
+        ("APPROVED", "REJECTED"),
+        ("SUSPENDED", "APPROVED"),
+        ("SUSPENDED", "REJECTED"),
+    }
+    if (customer.status, payload.status) not in allowed:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Invalid customer status transition: {customer.status} -> {payload.status}.",
+        )
+
+    previous_status = customer.status
+    customer.status = payload.status
+    customer.status_reason = payload.reason
+    customer.status_changed_by = principal.user_id
+    customer.status_changed_at = utc_now()
+    customer.authorization_version += 1
+
+    await record_audit_log(
+        db,
+        actor_id=principal.user_id,
+        actor_role="OWNER",
+        app_client=principal.app_client,
+        action=f"CUSTOMER_STATUS_{payload.status}",
+        resource_type="customer",
+        resource_id=customer.id,
+        before_state={"status": previous_status, "authorization_version": customer.authorization_version - 1},
+        after_state={
+            "status": payload.status,
+            "authorization_version": customer.authorization_version,
+            "reason": payload.reason,
+        },
+        ip_address=request.client.host if request.client else None,
+    )
+    await db.commit()
+    return {
+        "customer_id": customer.id,
+        "previous_status": previous_status,
+        "status": customer.status,
+        "authorization_version": customer.authorization_version,
     }
 
 

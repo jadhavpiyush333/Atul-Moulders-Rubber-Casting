@@ -8,7 +8,7 @@ from sqlalchemy.ext.asyncio import (
 )
 from sqlalchemy.orm import DeclarativeBase
 
-from app.core.config import get_settings
+from app.core.config import get_settings, normalize_async_database_url
 
 
 class Base(DeclarativeBase):
@@ -16,7 +16,8 @@ class Base(DeclarativeBase):
 
 
 def create_engine_and_session(database_url: str | None = None) -> tuple[AsyncEngine, async_sessionmaker[AsyncSession]]:
-    url = database_url or get_settings().DATABASE_URL
+    url = database_url or get_settings().DATABASE_URL.get_secret_value()
+    url = normalize_async_database_url(url)
     connect_args = {"check_same_thread": False} if url.startswith("sqlite") else {}
     engine = create_async_engine(url, echo=False, future=True, connect_args=connect_args)
     session_factory = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)

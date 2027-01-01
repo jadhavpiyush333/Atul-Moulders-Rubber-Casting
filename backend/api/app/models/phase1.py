@@ -85,9 +85,10 @@ class Customer(Base):
     __tablename__ = "customers"
     __table_args__ = (
         CheckConstraint(
-            "status IN ('PENDING_ONBOARDING', 'ACTIVE', 'SUSPENDED', 'ANONYMIZED_DELETED')",
+            "status IN ('PENDING', 'APPROVED', 'REJECTED', 'SUSPENDED', 'ANONYMIZED_DELETED')",
             name="ck_customer_status",
         ),
+        CheckConstraint("authorization_version >= 0", name="ck_customer_authorization_version"),
         CheckConstraint("preferred_language IN ('en', 'hi')", name="ck_customer_lang"),
         Index("idx_customers_mobile", "mobile_e164"),
     )
@@ -95,7 +96,15 @@ class Customer(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid_str)
     customer_code: Mapped[str] = mapped_column(String(32), nullable=False, unique=True)
     mobile_e164: Mapped[str] = mapped_column(String(20), nullable=False, unique=True)
-    status: Mapped[str] = mapped_column(String(32), nullable=False, default="PENDING_ONBOARDING")
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="PENDING")
+    status_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    status_changed_by: Mapped[str | None] = mapped_column(
+        String(36),
+        ForeignKey("owners.id", ondelete="RESTRICT"),
+        nullable=True,
+    )
+    status_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    authorization_version: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     preferred_language: Mapped[str] = mapped_column(String(4), nullable=False, default="en")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utc_now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, default=_utc_now, onupdate=_utc_now)

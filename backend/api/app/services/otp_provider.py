@@ -69,7 +69,7 @@ async def verify_msg91_access_token(
     *,
     client: httpx.AsyncClient | None = None,
 ) -> OtpVerificationResult:
-    authkey = get_settings().MSG91_AUTHKEY
+    authkey = get_settings().MSG91_AUTHKEY.get_secret_value()
     if not authkey:
         raise Msg91ProviderError("MSG91_AUTHKEY is not configured.")
 

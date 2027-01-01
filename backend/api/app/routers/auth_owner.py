@@ -113,6 +113,8 @@ async def owner_login(
     challenge_token = create_access_token(
         subject=owner.id,
         role="OWNER_CHALLENGE",
+        token_type="owner_mfa_challenge",
+        audience=settings.JWT_OWNER_AUDIENCE,
         aal="aal1",
         expires_minutes=5,
     )
@@ -127,13 +129,21 @@ async def owner_verify_mfa(
     db: AsyncSession = Depends(get_db),
 ) -> OwnerMfaVerifyResponse:
     _check_shop_client(x_app_client)
+    settings = get_settings()
     ip = request.client.host if request.client else None
     ua = request.headers.get("user-agent")
 
     try:
-        claims = decode_access_token(payload.challenge_token)
+        claims = decode_access_token(
+            payload.challenge_token,
+            expected_audience=get_settings().JWT_OWNER_AUDIENCE,
+            expected_token_type="owner_mfa_challenge",
+            expected_role="OWNER_CHALLENGE",
+        )
     except jwt.PyJWTError as exc:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired MFA challenge.") from exc
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="JWT authentication is unavailable.") from exc
 
     if claims.get("role") != "OWNER_CHALLENGE":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Invalid challenge token role.")
@@ -225,6 +235,8 @@ async def owner_verify_mfa(
     access_token = create_access_token(
         subject=owner.id,
         role="OWNER",
+        token_type="owner_access",
+        audience=settings.JWT_OWNER_AUDIENCE,
         aal="aal2",
         extra_claims={"device_id": device.id},
     )

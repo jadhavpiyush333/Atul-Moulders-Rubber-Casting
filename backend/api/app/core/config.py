@@ -2,17 +2,46 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import field_validator, model_validator
+from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[4]
 
 
+PLACEHOLDER_MARKERS = (
+    "CHANGE_ME",
+    "ROTATE_",
+    "REGENERATE_",
+    "REPLACE_",
+    "REPLACED_",
+    "YOUR_",
+    "TBD",
+    "PLACEHOLDER",
+)
+
+
+def is_placeholder(value: str) -> bool:
+    normalized = value.strip()
+    if not normalized:
+        return True
+    upper = normalized.upper()
+    return any(marker in upper for marker in PLACEHOLDER_MARKERS)
+
+
+def normalize_async_database_url(database_url: str) -> str:
+    if database_url.lower().startswith("postgresql://"):
+        return "postgresql+asyncpg://" + database_url[len("postgresql://"):]
+    if database_url.lower().startswith("postgres://"):
+        return "postgresql+asyncpg://" + database_url[len("postgres://"):]
+    return database_url
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
-        env_file=(REPOSITORY_ROOT / ".env", REPOSITORY_ROOT / ".env.local"),
+        env_file=REPOSITORY_ROOT / ".env",
         env_file_encoding="utf-8",
+        hide_input_in_errors=True,
         extra="ignore",
     )
 
@@ -21,10 +50,12 @@ class Settings(BaseSettings):
     API_HOST: str = "127.0.0.1"
     API_PORT: int = 8000
 
-    DATABASE_URL: str = "sqlite+aiosqlite:///./atul_molders_dev.db"
+    DATABASE_URL: SecretStr = SecretStr("sqlite+aiosqlite:///./atul_molders_dev.db")
 
-    JWT_SECRET_KEY: str = "CHANGE_ME_DEV_ONLY_MIN_32_CHARS_SECRET_KEY"
+    JWT_SECRET_KEY: SecretStr = SecretStr("")
     JWT_ISSUER: str = "atul-molders-api"
+    JWT_CUSTOMER_AUDIENCE: str = ""
+    JWT_OWNER_AUDIENCE: str = ""
     JWT_ACCESS_TOKEN_MINUTES: int = 30
     JWT_REFRESH_TOKEN_DAYS: int = 14
 
@@ -37,19 +68,23 @@ class Settings(BaseSettings):
     OTP_RESEND_COOLDOWN_SECONDS: int = 60
     OTP_MAX_ATTEMPTS: int = 5
     OTP_RATE_LIMIT_PER_HOUR: int = 5
-    OTP_HMAC_SECRET: str = "CHANGE_ME_DEV_ONLY_OTP_HMAC_SECRET"
+    OTP_IP_RATE_LIMIT_PER_HOUR: int = 20
+    REGISTRATION_RATE_LIMIT_PER_HOUR: int = 10
+    REGISTRATION_IP_RATE_LIMIT_PER_HOUR: int = 30
+    OTP_HMAC_SECRET: SecretStr = SecretStr("")
 
-    MSG91_AUTHKEY: str = ""
+    MSG91_AUTHKEY: SecretStr = SecretStr("")
     MSG91_WIDGET_ID: str = ""
-    MSG91_TOKEN_AUTH: str = ""
+    MSG91_TOKEN_AUTH: SecretStr = SecretStr("")
 
     SUPABASE_URL: str = ""
     SUPABASE_PUBLISHABLE_KEY: str = ""
-    SUPABASE_SERVICE_ROLE_KEY: str = ""
+    SUPABASE_SERVICE_ROLE_KEY: SecretStr = SecretStr("")
     FIREBASE_PROJECT_ID: str = ""
     FIREBASE_CUSTOMER_APP_ID: str = ""
     FIREBASE_SHOP_APP_ID: str = ""
     FIREBASE_ADMIN_CREDENTIALS_PATH: str = ""
+    GOOGLE_APPLICATION_CREDENTIALS: str = ""
 
     STORAGE_BACKEND: Literal["local_private", "supabase_private"] = "local_private"
     LOCAL_STORAGE_ROOT: str = "./local_storage"
@@ -60,25 +95,70 @@ class Settings(BaseSettings):
 
     @field_validator("JWT_SECRET_KEY", "OTP_HMAC_SECRET")
     @classmethod
-    def check_secret_length(cls, v: str) -> str:
-        if len(v.strip()) < 32:
-            raise ValueError("Secret keys must be at least 32 characters long.")
+    def check_secret_value(cls, v: SecretStr, info) -> SecretStr:
+        value = v.get_secret_value().strip()
+        if not value:
+            raise ValueError(f"{info.field_name} is required.")
+        if len(value) < 32:
+            raise ValueError(f"{info.field_name} must be at least 32 characters long.")
+        if is_placeholder(value):
+            raise ValueError(f"{info.field_name} must not contain placeholder text.")
         return v
 
     @model_validator(mode="after")
     def enforce_non_dev_safety(self) -> "Settings":
+        jwt_secret = self.JWT_SECRET_KEY.get_secret_value()
+        otp_hmac_secret = self.OTP_HMAC_SECRET.get_secret_value()
+        if jwt_secret == otp_hmac_secret:
+            raise ValueError("JWT_SECRET_KEY and OTP_HMAC_SECRET must be different.")
+        database_url = self.DATABASE_URL.get_secret_value().strip()
+        msg91_authkey = self.MSG91_AUTHKEY.get_secret_value().strip()
+        if self.OTP_PROVIDER == "msg91":
+            missing = []
+            if is_placeholder(msg91_authkey):
+                missing.append("MSG91_AUTHKEY")
+            if is_placeholder(self.MSG91_WIDGET_ID):
+                missing.append("MSG91_WIDGET_ID")
+            token_auth = self.MSG91_TOKEN_AUTH.get_secret_value().strip()
+            if is_placeholder(token_auth):
+                missing.append("MSG91_TOKEN_AUTH")
+            if missing:
+                raise ValueError(f"Valid configuration is required for MSG91: {', '.join(missing)}.")
+
+        if database_url.lower().startswith(
+            ("postgresql://", "postgresql+asyncpg://", "postgres://")
+        ) and self.APP_ENV in ("development", "staging", "production") and is_placeholder(database_url):
+            raise ValueError("A valid PostgreSQL DATABASE_URL is required for live connections.")
+
+        if self.STORAGE_BACKEND == "supabase_private" and self.APP_ENV in (
+            "development",
+            "staging",
+            "production",
+        ):
+            missing = []
+            if is_placeholder(self.SUPABASE_URL):
+                missing.append("SUPABASE_URL")
+            if is_placeholder(self.SUPABASE_PUBLISHABLE_KEY):
+                missing.append("SUPABASE_PUBLISHABLE_KEY")
+            if is_placeholder(self.SUPABASE_SERVICE_ROLE_KEY.get_secret_value()):
+                missing.append("SUPABASE_SERVICE_ROLE_KEY")
+            if missing:
+                raise ValueError(
+                    f"Valid configuration is required for Supabase Storage: {', '.join(missing)}."
+                )
+
         if self.APP_ENV in ("staging", "production"):
-            if "sqlite" in self.DATABASE_URL.lower():
+            if "sqlite" in database_url.lower():
                 raise ValueError("SQLite is forbidden in staging and production environments.")
-            if "CHANGE_ME" in self.JWT_SECRET_KEY or "CHANGE_ME" in self.OTP_HMAC_SECRET:
+            if is_placeholder(self.JWT_SECRET_KEY.get_secret_value()):
+                raise ValueError("Default CHANGE_ME secrets are forbidden in staging and production.")
+            if is_placeholder(self.OTP_HMAC_SECRET.get_secret_value()):
                 raise ValueError("Default CHANGE_ME secrets are forbidden in staging and production.")
             if self.OTP_PROVIDER == "dev_local_sink":
                 raise ValueError("dev_local_sink OTP provider is forbidden in staging and production.")
-            if self.OTP_PROVIDER == "msg91" and not self.MSG91_AUTHKEY:
-                raise ValueError("MSG91_AUTHKEY is required when the MSG91 provider is enabled.")
         return self
 
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
-    return Settings()
+    return Settings(_env_file=REPOSITORY_ROOT / ".env")
